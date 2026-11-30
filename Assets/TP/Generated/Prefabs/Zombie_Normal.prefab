@@ -1357,9 +1357,9 @@ SkinnedMeshRenderer:
   m_SortingLayer: 0
   m_SortingOrder: 0
   serializedVersion: 2
-  m_Quality: 0
+  m_Quality: 2
   m_UpdateWhenOffscreen: 0
-  m_SkinnedMotionVectors: 1
+  m_SkinnedMotionVectors: 0
   m_Mesh: {fileID: 1581363952229550673, guid: 09a5b40dc02d9914f8672299dc239b64, type: 3}
   m_Bones:
   - {fileID: 8985273978936644915}
