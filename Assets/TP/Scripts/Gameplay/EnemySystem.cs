@@ -41,6 +41,7 @@ namespace TP.Gameplay
         private readonly EventBus events;
         private readonly PerformanceConfig performance;
         private readonly Transform root;
+        private readonly Transform stagingRoot;
 
         private readonly Dictionary<EnemyTypeConfig, Pool<Enemy>> pools = new Dictionary<EnemyTypeConfig, Pool<Enemy>>(8);
         private readonly Dictionary<int, Enemy> byCollider = new Dictionary<int, Enemy>(256);
@@ -59,6 +60,14 @@ namespace TP.Gameplay
             this.performance = performance;
             root = poolRoot;
             flashBlock.SetColor(ColorId, new Color(1f, 0.25f, 0.25f, 1f));
+
+            // Los zombies se instancian dentro de un contenedor inactivo: así el NavMeshAgent no intenta
+            // engancharse al NavMesh en la posición del prefab (fuera del mapa) y no tira warnings.
+            // Se activa recién en Spawn, después de ubicarlo sobre el NavMesh.
+            var staging = new GameObject("EnemyStaging");
+            staging.SetActive(false);
+            stagingRoot = staging.transform;
+            stagingRoot.SetParent(root, false);
         }
 
         /// <summary>Crea el pool del tipo (y de su división) antes de la primera wave para evitar picos.</summary>
@@ -250,9 +259,10 @@ namespace TP.Gameplay
 
         private Enemy CreateEnemy(EnemyTypeConfig type)
         {
-            GameObject go = Object.Instantiate(type.prefab, root);
+            GameObject go = Object.Instantiate(type.prefab, stagingRoot);
             go.name = type.displayName;
             go.SetActive(false);
+            go.transform.SetParent(root, false);
             SetLayerRecursively(go, Layers.Enemy);
 
             var e = new Enemy

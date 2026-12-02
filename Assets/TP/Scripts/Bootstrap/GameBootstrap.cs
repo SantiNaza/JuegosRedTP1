@@ -69,6 +69,11 @@ namespace TP.Bootstrap
             if (mainCamera == null) mainCamera = Camera.main;
             Transform pools = new GameObject("Pools").transform;
             pools.SetParent(transform, false);
+#if !UNITY_EDITOR
+            // Para la comparación de profiling: "Juego.exe -tpNoPooling" corre el mismo build con Instantiate/Destroy.
+            // Solo cambia la copia en memoria del ScriptableObject (en un build no se guarda).
+            if (HasCommandLineArg("-tpNoPooling")) config.performance.usePooling = false;
+#endif
             bool pooling = config.performance.usePooling;
 
             // ---- Núcleo ----
@@ -133,6 +138,13 @@ namespace TP.Bootstrap
             updates.Register(ui.Hud, order: 100);
             updates.Register(cameraSystem, order: 0);
 
+#if DEVELOPMENT_BUILD && !UNITY_EDITOR
+            // Evidencia de profiling: solo existe en builds Development (no entra en el build final).
+            var profiling = new Diagnostics.ProfilingRecorder(events, enemies, pooling);
+            Services.Register(profiling);
+            updates.Register(profiling, order: 1000, pausable: false);
+#endif
+
             playerLoop = new PlayerLoopInjector(updates);
             playerLoop.Inject();
             composed = true;
@@ -157,6 +169,14 @@ namespace TP.Bootstrap
             if (navMeshInstance.valid) navMeshInstance.Remove();
             Time.timeScale = 1f;
             composed = false;
+        }
+
+        private static bool HasCommandLineArg(string arg)
+        {
+            string[] args = System.Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length; i++)
+                if (string.Equals(args[i], arg, System.StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
 
         private static void ApplyPerformanceSettings(PerformanceConfig performance)

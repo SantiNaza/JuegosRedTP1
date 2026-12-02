@@ -65,11 +65,22 @@ namespace TP.EditorTools
             // 6) Sombras: distancia acotada a lo que ve la cámara top-down.
             QualitySettings.shadowDistance = 35f;
 
+            // 7) Luces puntuales por vértice. En forward rendering cada luz por píxel que toca un objeto
+            //    lo vuelve a dibujar en una pasada extra (ForwardAdd): con 48 luces puntuales eso duplicaba
+            //    o triplicaba los draw calls. Por vértice se suman en la pasada base, sin draw calls extra.
+            int vertexLights = SetPointLightsRenderMode(Object.FindObjectsOfType<Light>(), LightRenderMode.ForceVertex);
+            vertexLights += SetPrefabPointLights("Assets/TP/Generated/Prefabs", LightRenderMode.ForceVertex);
+
+            // 8) Calidad: 1 sola luz por píxel (la direccional) y 2 cascadas de sombra en vez de 4
+            //    (con 4, cada objeto que proyecta sombra se dibuja hasta 4 veces en el shadow map).
+            int qualityLevels = SetQualityLimits(maxPixelLights: 1, maxCascades: 2);
+
             EditorSceneManager.MarkSceneDirty(level.scene);
             EditorSceneManager.SaveScene(level.scene);
             AssetDatabase.SaveAssets();
             Debug.Log($"[TP] Optimizaciones aplicadas: {statics} objetos estáticos, {shadowsOff} renderers sin sombra, " +
-                      $"{lightsChanged} luces sin sombra, {materials} materiales con GPU instancing.");
+                      $"{lightsChanged} luces sin sombra, {materials} materiales con GPU instancing, " +
+                      $"{vertexLights} luces puntuales por vértice, {qualityLevels} niveles de calidad ajustados.");
         }
 
         [MenuItem("TP/3b - Quitar optimizaciones de escena (para comparar)", priority = 21)]
@@ -88,6 +99,10 @@ namespace TP.EditorTools
             if (lights != null)
                 foreach (Light light in lights.GetComponentsInChildren<Light>(true))
                     light.shadows = LightShadows.Soft;
+
+            SetPointLightsRenderMode(Object.FindObjectsOfType<Light>(), LightRenderMode.Auto);
+            SetPrefabPointLights("Assets/TP/Generated/Prefabs", LightRenderMode.Auto);
+            RestoreQualityDefaults();
 
             EditorSceneManager.MarkSceneDirty(level.scene);
             EditorSceneManager.SaveScene(level.scene);
@@ -147,6 +162,79 @@ namespace TP.EditorTools
                 count++;
             }
             return count;
+        }
+
+        private static int SetPointLightsRenderMode(Light[] lights, LightRenderMode mode)
+        {
+            int count = 0;
+            foreach (Light light in lights)
+            {
+                if (light.type == LightType.Directional || light.renderMode == mode) continue;
+                Undo.RecordObject(light, "TP light render mode");
+                light.renderMode = mode;
+                count++;
+            }
+            return count;
+        }
+
+        private static int SetPrefabPointLights(string folder, LightRenderMode mode)
+        {
+            int count = 0;
+            if (!AssetDatabase.IsValidFolder(folder)) return count;
+            foreach (string guid in AssetDatabase.FindAssets("t:Prefab", new[] { folder }))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                GameObject root = PrefabUtility.LoadPrefabContents(path);
+                int changed = SetPointLightsRenderMode(root.GetComponentsInChildren<Light>(true), mode);
+                if (changed > 0) PrefabUtility.SaveAsPrefabAsset(root, path);
+                PrefabUtility.UnloadPrefabContents(root);
+                count += changed;
+            }
+            return count;
+        }
+
+        /// <summary>Limita luces por píxel y cascadas en todos los niveles de calidad del proyecto.</summary>
+        private static int SetQualityLimits(int maxPixelLights, int maxCascades)
+        {
+            var settings = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset")[0]);
+            SerializedProperty levels = settings.FindProperty("m_QualitySettings");
+            int changed = 0;
+            for (int i = 0; i < levels.arraySize; i++)
+            {
+                SerializedProperty level = levels.GetArrayElementAtIndex(i);
+                SerializedProperty pixelLights = level.FindPropertyRelative("pixelLightCount");
+                SerializedProperty cascades = level.FindPropertyRelative("shadowCascades");
+                bool levelChanged = false;
+                if (pixelLights.intValue > maxPixelLights) { pixelLights.intValue = maxPixelLights; levelChanged = true; }
+                if (cascades.intValue > maxCascades) { cascades.intValue = maxCascades; levelChanged = true; }
+                if (levelChanged) changed++;
+            }
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            return changed;
+        }
+
+        /// <summary>Vuelve luces por píxel y cascadas a los valores por defecto de Unity (para medir el "antes").</summary>
+        private static void RestoreQualityDefaults()
+        {
+            var settings = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset")[0]);
+            SerializedProperty levels = settings.FindProperty("m_QualitySettings");
+            for (int i = 0; i < levels.arraySize; i++)
+            {
+                SerializedProperty level = levels.GetArrayElementAtIndex(i);
+                int pixelLights, cascades;
+                switch (level.FindPropertyRelative("name").stringValue)
+                {
+                    case "Medium": pixelLights = 1; cascades = 1; break;
+                    case "High": pixelLights = 2; cascades = 2; break;
+                    case "Very High": pixelLights = 3; cascades = 2; break;
+                    case "Ultra": pixelLights = 4; cascades = 4; break;
+                    default: pixelLights = 0; cascades = 1; break;
+                }
+                level.FindPropertyRelative("pixelLightCount").intValue = pixelLights;
+                level.FindPropertyRelative("shadowCascades").intValue = cascades;
+            }
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssets();
         }
 
         private static HashSet<Material> CollectSceneMaterials()
