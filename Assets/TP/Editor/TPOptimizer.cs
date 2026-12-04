@@ -105,9 +105,11 @@ namespace TP.EditorTools
             UncombineGroups(level);
             int combined = CombineGroup(level, "Walls", SceneryFlags) + CombineGroup(level, "Props", PropFlags);
 
-            // 11) Sombra de la luna sin pasada extra: sin screen-space shadows ni soft particles la cámara
-            //     no necesita volver a dibujar toda la escena en la depth texture (UpdateDepthTexture).
-            SetDepthPrepassFeatures(enabled: false);
+            // 11) Soft particles apagadas: no hacen falta con cámara top-down y piden la depth texture.
+            //     Screen Space Shadows queda PRENDIDO: en PC, sin eso la luna no dibuja sombras en tiempo
+            //     real (jugador y zombies se quedan sin sombra). Con paredes y props combinados, la pasada
+            //     de profundidad que necesita ya cuesta pocos draw calls.
+            SetDepthPrepassFeatures(softParticles: false);
 
             // 12) Dynamic batching para meshes chicos y dinámicos (balas, pickups, efectos).
             SetDynamicBatching(true);
@@ -145,7 +147,7 @@ namespace TP.EditorTools
             if (probesObj != null) Object.DestroyImmediate(probesObj.gameObject);
             DisableBakedGI();
             UncombineGroups(level);
-            SetDepthPrepassFeatures(enabled: true);
+            SetDepthPrepassFeatures(softParticles: true);
             SetDynamicBatching(false);
 
             foreach (Transform child in level.GetComponentsInChildren<Transform>(true))
@@ -560,14 +562,13 @@ namespace TP.EditorTools
         // ---------------------- Depth prepass y dynamic batching ----------------------
 
         /// <summary>
-        /// En forward, la sombra en tiempo real de la luz direccional usa "screen-space shadows": la cámara
-        /// dibuja toda la escena otra vez en una depth texture. Las soft particles también la piden.
-        /// Apagando ambas, los shaders leen el shadow map directo y esa pasada extra desaparece.
+        /// Soft particles on/off (valores originales: solo Very High y Ultra). Además asegura que
+        /// Screen Space Shadows esté en Built-in: es lo que dibuja las sombras en vivo de la luna en PC.
         /// </summary>
-        private static void SetDepthPrepassFeatures(bool enabled)
+        private static void SetDepthPrepassFeatures(bool softParticles)
         {
-            GraphicsSettings.SetShaderMode(BuiltinShaderType.ScreenSpaceShadows,
-                enabled ? BuiltinShaderMode.UseBuiltin : BuiltinShaderMode.Disabled);
+            GraphicsSettings.SetShaderMode(BuiltinShaderType.ScreenSpaceShadows, BuiltinShaderMode.UseBuiltin);
+            bool enabled = softParticles;
 
             var settings = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset")[0]);
             SerializedProperty levels = settings.FindProperty("m_QualitySettings");
