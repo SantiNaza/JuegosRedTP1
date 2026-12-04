@@ -29,6 +29,7 @@ namespace TP.Bootstrap
         private PlayerLoopInjector playerLoop;
         private EventBus events;
         private NavMeshDataInstance navMeshInstance;
+        private PerformanceConfig performance;   // copia en memoria (no se modifica el asset del proyecto)
         private bool composed;
 
         private void Awake()
@@ -69,12 +70,14 @@ namespace TP.Bootstrap
             if (mainCamera == null) mainCamera = Camera.main;
             Transform pools = new GameObject("Pools").transform;
             pools.SetParent(transform, false);
+            // Pooling: el tilde del asset, la opción del menú (guardada, se aplica al reabrir el juego)
+            // y el argumento "-tpNoPooling" del build. Se trabaja sobre una copia para no tocar el asset.
+            performance = Instantiate(config.performance);
+            performance.usePooling = config.performance.usePooling && PoolingPreference.ActiveThisRun;
 #if !UNITY_EDITOR
-            // Para la comparación de profiling: "Juego.exe -tpNoPooling" corre el mismo build con Instantiate/Destroy.
-            // Solo cambia la copia en memoria del ScriptableObject (en un build no se guarda).
-            if (HasCommandLineArg("-tpNoPooling")) config.performance.usePooling = false;
+            if (HasCommandLineArg("-tpNoPooling")) performance.usePooling = false;
 #endif
-            bool pooling = config.performance.usePooling;
+            bool pooling = performance.usePooling;
 
             // ---- Núcleo ----
             Services = new ServiceLocator();
@@ -91,12 +94,12 @@ namespace TP.Bootstrap
 
             // ---- Gameplay ----
             var player = new PlayerSystem(config.player, input, progression, events, mainCamera);
-            var enemies = new EnemySystem(player, vfx, events, config.performance, pools);
-            var projectiles = new ProjectileSystem(config.weapon, enemies, vfx, config.performance, pools);
+            var enemies = new EnemySystem(player, vfx, events, performance, pools);
+            var projectiles = new ProjectileSystem(config.weapon, enemies, vfx, performance, pools);
             var weapon = new WeaponSystem(config.weapon, config.player, input, player, projectiles, enemies,
                                           audio, progression, events);
             var grenades = new GrenadeSystem(config.grenade, input, player, enemies, vfx, audio, events,
-                                             config.performance, pools);
+                                             performance, pools);
             var waves = new WaveSystem(config.waves, config.map, enemies, player, audio, events, enemies.Prewarm);
             var pickups = new PickupSystem(config.pickups, config.map, player, weapon, grenades, vfx, events, pools);
             var cameraSystem = new CameraSystem(mainCamera, config.presentation, player, config.map.playerSpawn);
@@ -105,7 +108,7 @@ namespace TP.Bootstrap
 
             // ---- UI ----
             var ui = new UIService(events, flow, flow, player, progression, audio, config.presentation.menuBackground,
-                                   PlayerSystem.GetModelNames(config.player.prefab), config.performance.showFpsCounter);
+                                   PlayerSystem.GetModelNames(config.player.prefab), performance.showFpsCounter, pooling);
 
             // ---- Registro en el Service Locator (por interfaz) ----
             Services.Register<IInputService>(input);
@@ -168,6 +171,7 @@ namespace TP.Bootstrap
             events.Clear();
             if (navMeshInstance.valid) navMeshInstance.Remove();
             Time.timeScale = 1f;
+            if (performance != null) Destroy(performance);
             composed = false;
         }
 

@@ -74,13 +74,17 @@ namespace TP.UI
         private readonly List<string> modelNames;
         private readonly TextMeshProUGUI profileText;
         private readonly Button characterButton;
+        private readonly Button poolingButton;
+        private readonly TextMeshProUGUI poolingNote;
+        private readonly bool poolingActive;
 
         public MenuScreen(Transform canvas, Texture background, IGameFlow flow, IProgressionService progression,
-                          IAudioService audio, List<string> modelNames, System.Action openUpgrades)
+                          IAudioService audio, List<string> modelNames, System.Action openUpgrades, bool poolingActive)
             : base("MenuScreen", canvas, true)
         {
             this.progression = progression;
             this.modelNames = modelNames;
+            this.poolingActive = poolingActive;
 
             UIFactory.Background(Root, background);
             RectTransform column = CenteredColumn("Column", 760f, 860f, 22f, true);
@@ -96,12 +100,29 @@ namespace TP.UI
 
             ColumnText(column, "WASD mover - Mouse apuntar - Click disparar - Click der. patada\nR recargar - G granada (mantener) - Shift correr - Esc pausa",
                        20f, new Color(1f, 1f, 1f, 0.6f), 70f);
+
+            // Opción de profiling (abajo a la izquierda, fuera de la columna principal).
+            poolingButton = UIFactory.MakeButton("Pooling", Root, "",
+                () => { audio.Play(SfxType.UiClick); PoolingPreference.Saved = !PoolingPreference.Saved; RefreshPooling(); },
+                420f, 60f, 26f);
+            UIFactory.Place((RectTransform)poolingButton.transform, Vector2.zero, Vector2.zero, new Vector2(40f, 40f), new Vector2(420f, 60f));
+            poolingNote = UIFactory.Label("PoolingNote", Root, "", 20f, UIFactory.Cream, TextAlignmentOptions.BottomLeft);
+            UIFactory.Place(poolingNote.rectTransform, Vector2.zero, Vector2.zero, new Vector2(40f, 110f), new Vector2(900f, 60f));
         }
 
         public override void Show()
         {
             base.Show();
             Refresh();
+        }
+
+        private void RefreshPooling()
+        {
+            bool saved = PoolingPreference.Saved;
+            UIFactory.SetLabel(poolingButton, saved ? "OBJECT POOLING: ON" : "OBJECT POOLING: OFF");
+            poolingNote.text = saved == poolingActive
+                ? $"En esta partida el pooling está {(poolingActive ? "ACTIVADO" : "DESACTIVADO")}."
+                : "Guardado. Reiniciá el juego (cerrar y volver a abrir) para que se aplique\ny para analizar bien con la memoria limpia.";
         }
 
         private void NextCharacter()
@@ -113,6 +134,7 @@ namespace TP.UI
 
         private void Refresh()
         {
+            RefreshPooling();
             profileText.text = $"Nivel {progression.Level} | {progression.Xp} XP | Puntos libres: {progression.PointsLeft}";
 
             if (modelNames.Count == 0)

@@ -18,16 +18,16 @@ namespace TP.UI
 
         public UIService(EventBus events, IGameFlow flow, IMatchStats stats, IPlayerService player,
                          IProgressionService progression, IAudioService audio, Texture menuBackground,
-                         List<string> modelNames, bool showFps)
+                         List<string> modelNames, bool showFps, bool poolingActive)
         {
             this.events = events;
             UIFactory.EnsureEventSystem();
             canvas = UIFactory.CreateCanvas("UI", 10);
             Transform root = canvas.transform;
 
-            Hud = new HudScreen(root, events, player, showFps);
+            Hud = new HudScreen(root, events, player, showFps, poolingActive);
             upgrades = new UpgradesScreen(root, menuBackground, progression, audio, ShowMenu);
-            menu = new MenuScreen(root, menuBackground, flow, progression, audio, modelNames, ShowUpgrades);
+            menu = new MenuScreen(root, menuBackground, flow, progression, audio, modelNames, ShowUpgrades, poolingActive);
             pause = new PauseScreen(root, flow, audio);
             end = new EndScreen(root, flow, stats, progression, audio);
 

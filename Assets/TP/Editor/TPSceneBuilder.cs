@@ -47,7 +47,8 @@ namespace TP.EditorTools
         // 1) CAPAS
         // =====================================================================================
 
-        [MenuItem("TP/1 - Configurar proyecto (capas)", priority = 1)]
+        // Botón del menú TP quitado (2026-12): la escena ya está generada y editada a mano;
+        // volver a generarla la pisaría. Para usarlo de nuevo, restaurar el [MenuItem] desde git.
         public static void SetupLayers()
         {
             EnsureLayer(Layers.EnemyName);
@@ -80,7 +81,8 @@ namespace TP.EditorTools
         // 2) GENERAR TODO
         // =====================================================================================
 
-        [MenuItem("TP/2 - Generar escena y configs", priority = 2)]
+        // Botón del menú TP quitado (2026-12): la escena ya está generada y editada a mano;
+        // volver a generarla la pisaría. Para usarlo de nuevo, restaurar el [MenuItem] desde git.
         public static void GenerateAll()
         {
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
@@ -138,7 +140,8 @@ namespace TP.EditorTools
         /// Rehace solo Generated/Prefabs/Player.prefab (mismo path, así se conserva el GUID y la referencia
         /// desde PlayerConfig). No toca la escena ni los demás configs.
         /// </summary>
-        [MenuItem("TP/2b - Regenerar solo el prefab del jugador", priority = 3)]
+        // Botón del menú TP quitado (2026-12): la escena ya está generada y editada a mano;
+        // volver a generarla la pisaría. Para usarlo de nuevo, restaurar el [MenuItem] desde git.
         public static void RegeneratePlayerPrefab()
         {
             Layers.Initialize();

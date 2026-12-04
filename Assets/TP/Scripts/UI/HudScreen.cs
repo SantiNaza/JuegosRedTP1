@@ -32,7 +32,8 @@ namespace TP.UI
         private int fpsFrames;
 
         // el HUD no tiene botones, por eso va sin GraphicRaycaster
-        public HudScreen(Transform canvas, EventBus events, IPlayerService player, bool showFps) : base("HudScreen", canvas, false)
+        public HudScreen(Transform canvas, EventBus events, IPlayerService player, bool showFps, bool poolingActive)
+            : base("HudScreen", canvas, false)
         {
             this.events = events;
             this.player = player;
@@ -78,6 +79,12 @@ namespace TP.UI
             UIFactory.Place(fpsText.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-30f, -24f), new Vector2(300f, 34f));
             UIFactory.AddCanvas(fpsText.rectTransform);
             fpsText.gameObject.SetActive(showFps);
+
+            // Cartel fijo debajo de los FPS: así cada captura muestra en qué modo se midió.
+            TextMeshProUGUI poolingText = UIFactory.Label("Pooling", Root, poolingActive ? "Pooling: ON" : "Pooling: OFF", 22f,
+                poolingActive ? new Color(0.6f, 1f, 0.6f) : new Color(1f, 0.55f, 0.45f), TextAlignmentOptions.TopRight);
+            UIFactory.Place(poolingText.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-30f, -58f), new Vector2(300f, 30f));
+            poolingText.gameObject.SetActive(showFps);
 
             messageText = UIFactory.Label("Message", Root, "", 54f, Color.white, TextAlignmentOptions.Center, FontStyles.Bold);
             UIFactory.Place(messageText.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 180f), new Vector2(1200f, 80f));

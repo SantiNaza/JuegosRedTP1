@@ -80,4 +80,40 @@ namespace TP.Core
     {
         public static bool StartGameOnLoad;
     }
+
+    /// <summary>
+    /// Preferencia de Object Pooling elegida desde el menú (guardada en PlayerPrefs).
+    /// Se lee UNA sola vez por ejecución: el cambio se aplica al cerrar y volver a abrir el juego,
+    /// así cada medición de profiling arranca con la memoria limpia.
+    /// </summary>
+    public static class PoolingPreference
+    {
+        private const string Key = "tp.usePooling";
+        private static bool? activeThisRun;
+
+        /// <summary>Lo guardado para la próxima ejecución.</summary>
+        public static bool Saved
+        {
+            get => PlayerPrefs.GetInt(Key, 1) == 1;
+            set
+            {
+                PlayerPrefs.SetInt(Key, value ? 1 : 0);
+                PlayerPrefs.Save();
+            }
+        }
+
+        /// <summary>Lo que usa esta ejecución (fijado la primera vez que se consulta).</summary>
+        public static bool ActiveThisRun
+        {
+            get
+            {
+                if (!activeThisRun.HasValue) activeThisRun = Saved;
+                return activeThisRun.Value;
+            }
+        }
+
+        // Con "Enter Play Mode" sin recarga de dominio los static sobreviven entre Plays: lo reseteamos.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetForNewRun() => activeThisRun = null;
+    }
 }
