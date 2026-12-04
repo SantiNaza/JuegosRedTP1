@@ -20,7 +20,7 @@ namespace TP.Gameplay
         private readonly IPlayerService player;
         private readonly IAudioService audio;
         private readonly EventBus events;
-        private readonly System.Action<EnemyTypeConfig> prewarm;
+        private readonly System.Action<EnemyTypeConfig, int> prewarm;
 
         private readonly List<EnemyTypeConfig> spawnQueue = new List<EnemyTypeConfig>(128);
         private Phase phase = Phase.Idle;
@@ -35,7 +35,7 @@ namespace TP.Gameplay
         public int Remaining => spawnQueue.Count + enemies.AliveCount;
 
         public WaveSystem(WaveConfig config, MapData map, IEnemyService enemies, IPlayerService player,
-                          IAudioService audio, EventBus events, System.Action<EnemyTypeConfig> prewarm)
+                          IAudioService audio, EventBus events, System.Action<EnemyTypeConfig, int> prewarm)
         {
             this.config = config;
             this.map = map;
@@ -46,14 +46,45 @@ namespace TP.Gameplay
             this.prewarm = prewarm;
         }
 
-        /// <summary>Crea de antemano los pools de todos los tipos de enemigo que van a aparecer.</summary>
+        /// <summary>
+        /// Crea de antemano todos los zombies que se pueden necesitar: para cada tipo, el máximo que puede
+        /// haber en una misma wave (contando los que nacen al dividirse), con tope en maxAliveEnemies.
+        /// Ejemplo con la config actual: wave 10 = 24 normales, 10 rápidos + 16 de los divisores, etc.
+        /// </summary>
         public void PrewarmPools()
         {
             if (prewarmed) return;
             prewarmed = true;
+
+            var maxPerType = new Dictionary<EnemyTypeConfig, int>();
+            var perWave = new Dictionary<EnemyTypeConfig, int>();
             for (int w = 0; w < config.waves.Count; w++)
+            {
+                perWave.Clear();
                 for (int i = 0; i < config.waves[w].entries.Count; i++)
-                    prewarm?.Invoke(config.waves[w].entries[i].type);
+                {
+                    WaveSpawnEntry entry = config.waves[w].entries[i];
+                    AddWithSplits(perWave, entry.type, entry.count, depth: 0);
+                }
+                foreach (KeyValuePair<EnemyTypeConfig, int> pair in perWave)
+                {
+                    int needed = Mathf.Min(pair.Value, config.maxAliveEnemies);
+                    if (!maxPerType.TryGetValue(pair.Key, out int current) || needed > current)
+                        maxPerType[pair.Key] = needed;
+                }
+            }
+
+            foreach (KeyValuePair<EnemyTypeConfig, int> pair in maxPerType)
+                prewarm?.Invoke(pair.Key, pair.Value);
+        }
+
+        private static void AddWithSplits(Dictionary<EnemyTypeConfig, int> counts, EnemyTypeConfig type, int amount, int depth)
+        {
+            if (type == null || amount <= 0 || depth > 3) return;
+            counts.TryGetValue(type, out int current);
+            counts[type] = current + amount;
+            if (type.splitInto != null && type.splitCount > 0)
+                AddWithSplits(counts, type.splitInto, amount * type.splitCount, depth + 1);
         }
 
         public void StartWaves()

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -26,6 +27,9 @@ namespace TP.EditorTools
 
         private const string LightingSettingsPath = "Assets/TP/Generated/TP_Lighting.lighting";
         private const string LightProbesName = "LightProbes";
+        private const string CombinedFolder = "Assets/TP/Generated/Combined";
+        private const string CombinedPrefix = "Combined_";
+        private const float CombineCellSize = 24f;   // trozos de 24 x 24 m: pocos draw calls y algo de culling
         private const float ProbeCellSize = 4f;
         private static readonly float[] ProbeHeights = { 0.5f, 2.0f };
 
@@ -93,8 +97,20 @@ namespace TP.EditorTools
 
             // 9) Iluminación horneada (lightmaps + light probes) y occlusion culling horneado.
             int bakedLights = SetupBakedLighting(level);
-            int receiversByProbes = SetReceiveGI(level, ReceiveGI.LightProbes);
             int probes = CreateLightProbes(level);
+
+            // 10) Combinar paredes y props por material (Mesh Combine). Cada combinado es UN draw call
+            //     por material y por zona de 24 m, en vez de uno por objeto. Los originales quedan con su
+            //     collider (física/NavMesh intactos) pero con el renderer apagado.
+            UncombineGroups(level);
+            int combined = CombineGroup(level, "Walls", SceneryFlags) + CombineGroup(level, "Props", PropFlags);
+
+            // 11) Sombra de la luna sin pasada extra: sin screen-space shadows ni soft particles la cámara
+            //     no necesita volver a dibujar toda la escena en la depth texture (UpdateDepthTexture).
+            SetDepthPrepassFeatures(enabled: false);
+
+            // 12) Dynamic batching para meshes chicos y dinámicos (balas, pickups, efectos).
+            SetDynamicBatching(true);
 
             EditorSceneManager.MarkSceneDirty(level.scene);
             EditorSceneManager.SaveScene(level.scene);
@@ -110,7 +126,7 @@ namespace TP.EditorTools
             Debug.Log($"[TP] Optimizaciones aplicadas: {statics} objetos estáticos, {shadowsOff} renderers sin sombra, " +
                       $"{lightsChanged} luces sin sombra, {materials} materiales con GPU instancing, " +
                       $"{vertexLights} luces puntuales por vértice, {qualityLevels} niveles de calidad ajustados, " +
-                      $"{bakedLights} luces horneadas, {receiversByProbes} renderers iluminados por probes, " +
+                      $"{bakedLights} luces horneadas, {combined} meshes combinados, " +
                       $"{probes} light probes, lightmaps {(baked ? "OK" : "FALLÓ")}, occlusion {(occlusion ? "OK" : "FALLÓ")}.");
             if (!baked) Debug.LogError("[TP] El horneado de luces falló o se canceló. Revisá Window > Rendering > Lighting.");
         }
@@ -128,6 +144,9 @@ namespace TP.EditorTools
             Transform probesObj = level.transform.Find(LightProbesName);
             if (probesObj != null) Object.DestroyImmediate(probesObj.gameObject);
             DisableBakedGI();
+            UncombineGroups(level);
+            SetDepthPrepassFeatures(enabled: true);
+            SetDynamicBatching(false);
 
             foreach (Transform child in level.GetComponentsInChildren<Transform>(true))
                 GameObjectUtility.SetStaticEditorFlags(child.gameObject, 0);
@@ -140,9 +159,10 @@ namespace TP.EditorTools
             foreach (Light light in Object.FindObjectsOfType<Light>())
                 light.lightmapBakeType = LightmapBakeType.Realtime;
 
-            Transform lights = level.transform.Find("Lights");
-            if (lights != null)
-                foreach (Light light in lights.GetComponentsInChildren<Light>(true))
+            // Todas las luces puntuales de la escena (estén donde estén, incluidas las agregadas a mano)
+            // vuelven a tener sombras suaves, como en la escena original sin optimizar.
+            foreach (Light light in Object.FindObjectsOfType<Light>())
+                if (light.type != LightType.Directional)
                     light.shadows = LightShadows.Soft;
 
             SetPointLightsRenderMode(Object.FindObjectsOfType<Light>(), LightRenderMode.Auto);
@@ -258,8 +278,6 @@ namespace TP.EditorTools
                 if (levelChanged) changed++;
             }
             settings.ApplyModifiedPropertiesWithoutUndo();
-            // Aplicar también al nivel activo del editor, que es el que usa el Game view.
-            QualitySettings.shadowmaskMode = (ShadowmaskMode)shadowmaskMode;
             return changed;
         }
 
@@ -286,11 +304,6 @@ namespace TP.EditorTools
                 if (shadowmaskProp != null) shadowmaskProp.intValue = shadowmask;
             }
             settings.ApplyModifiedPropertiesWithoutUndo();
-            QualitySettings.shadowmaskMode = QualitySettings.names[QualitySettings.GetQualityLevel()] == "High" ||
-                                             QualitySettings.names[QualitySettings.GetQualityLevel()] == "Very High" ||
-                                             QualitySettings.names[QualitySettings.GetQualityLevel()] == "Ultra"
-                ? ShadowmaskMode.DistanceShadowmask
-                : ShadowmaskMode.Shadowmask;
             AssetDatabase.SaveAssets();
         }
 
@@ -332,12 +345,11 @@ namespace TP.EditorTools
             int count = 0;
             foreach (Light light in Object.FindObjectsOfType<Light>())
             {
-                // Solo luces de la escena del nivel (no las de prefabs instanciados en runtime).
-                bool isLevelLight = light.transform.IsChildOf(level.transform);
-                LightmapBakeType target;
-                if (light.type == LightType.Directional) target = LightmapBakeType.Mixed;
-                else if (isLevelLight) target = LightmapBakeType.Baked;
-                else continue;
+                // Todas las luces que están en la escena al momento de aplicar (incluidas las agregadas o
+                // movidas a mano). Las de prefabs que se crean en runtime (jugador, efectos) no se tocan.
+                LightmapBakeType target = light.type == LightType.Directional
+                    ? LightmapBakeType.Mixed
+                    : LightmapBakeType.Baked;
 
                 if (light.lightmapBakeType == target) continue;
                 Undo.RecordObject(light, "TP bake light");
@@ -358,9 +370,9 @@ namespace TP.EditorTools
         }
 
         /// <summary>
-        /// Paredes y props usan meshes (Cube, props low poly) sin UVs de lightmap confiables: en vez de
-        /// lightmap reciben la luz horneada por light probes. Igual aportan GI y proyectan su sombra horneada.
-        /// Los pisos (Plane) sí reciben lightmap.
+        /// Cambia cómo reciben la luz horneada los renderers originales de paredes y props.
+        /// TP/3b los deja en Lightmaps (valor por defecto de Unity). Con TP/3 esos renderers quedan apagados
+        /// y la luz la reciben los meshes combinados, que tienen UVs de lightmap generadas.
         /// </summary>
         private static int SetReceiveGI(GameObject level, ReceiveGI mode)
         {
@@ -425,6 +437,166 @@ namespace TP.EditorTools
             StaticOcclusionCulling.smallestHole = 0.25f;
             StaticOcclusionCulling.backfaceThreshold = 100f;
             return StaticOcclusionCulling.Compute();
+        }
+
+        // ---------------------------- Mesh Combine ----------------------------
+
+        /// <summary>
+        /// Junta los MeshRenderer del grupo por material y por zona en un solo mesh cada uno, le genera
+        /// UVs de lightmap (así reciben luz horneada de verdad, sin manchas) y apaga los renderers originales.
+        /// </summary>
+        private static int CombineGroup(GameObject level, string groupName, StaticEditorFlags flags)
+        {
+            Transform group = level.transform.Find(groupName);
+            if (group == null) return 0;
+
+            var buckets = new Dictionary<(Material, int, int), List<CombineInstance>>();
+            var casting = new Dictionary<(Material, int, int), ShadowCastingMode>();
+            var sources = new List<MeshRenderer>();
+
+            foreach (MeshRenderer r in group.GetComponentsInChildren<MeshRenderer>(false))
+            {
+                if (!r.enabled) continue;
+                MeshFilter mf = r.GetComponent<MeshFilter>();
+                if (mf == null || mf.sharedMesh == null) continue;
+                Mesh mesh = mf.sharedMesh;
+                Material[] mats = r.sharedMaterials;
+                if (mats.Length == 0) continue;
+
+                Vector3 c = r.bounds.center;
+                int cx = Mathf.FloorToInt(c.x / CombineCellSize), cz = Mathf.FloorToInt(c.z / CombineCellSize);
+                for (int sub = 0; sub < mesh.subMeshCount; sub++)
+                {
+                    Material m = mats[Mathf.Min(sub, mats.Length - 1)];
+                    if (m == null) continue;
+                    var key = (m, cx, cz);
+                    if (!buckets.TryGetValue(key, out List<CombineInstance> list))
+                    {
+                        list = new List<CombineInstance>();
+                        buckets.Add(key, list);
+                        casting.Add(key, r.shadowCastingMode);
+                    }
+                    list.Add(new CombineInstance { mesh = mesh, subMeshIndex = sub, transform = r.localToWorldMatrix });
+                }
+                sources.Add(r);
+            }
+            if (buckets.Count == 0) return 0;
+
+            if (!AssetDatabase.IsValidFolder(CombinedFolder))
+                AssetDatabase.CreateFolder("Assets/TP/Generated", "Combined");
+
+            var rootGo = new GameObject(CombinedPrefix + groupName);
+            rootGo.transform.SetParent(level.transform, false);
+            rootGo.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            rootGo.transform.localScale = Vector3.one;
+            Undo.RegisterCreatedObjectUndo(rootGo, "TP combine");
+
+            int index = 0;
+            foreach (var pair in buckets)
+            {
+                (Material mat, int cx, int cz) = pair.Key;
+                var mesh = new Mesh
+                {
+                    name = $"{groupName}_{index:000}_{mat.name}",
+                    indexFormat = IndexFormat.UInt32
+                };
+                mesh.CombineMeshes(pair.Value.ToArray(), mergeSubMeshes: true, useMatrices: true);
+                Unwrapping.GenerateSecondaryUVSet(mesh);
+                mesh.RecalculateBounds();
+                AssetDatabase.CreateAsset(mesh, $"{CombinedFolder}/{SafeName(mesh.name)}.asset");
+
+                var go = new GameObject($"{groupName}_{mat.name}_{cx}_{cz}");
+                go.transform.SetParent(rootGo.transform, false);
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = mat;
+                mr.shadowCastingMode = casting[pair.Key];
+                mr.receiveGI = ReceiveGI.Lightmaps;
+                GameObjectUtility.SetStaticEditorFlags(go, flags);
+                index++;
+            }
+
+            // Los originales siguen existiendo (colliders, NavMesh), pero ya no se dibujan ni participan del horneado.
+            foreach (MeshRenderer r in sources)
+            {
+                Undo.RecordObject(r, "TP combine");
+                r.enabled = false;
+            }
+            AssetDatabase.SaveAssets();
+            return index;
+        }
+
+        /// <summary>Borra los combinados y vuelve a prender los renderers originales.</summary>
+        private static void UncombineGroups(GameObject level)
+        {
+            foreach (string groupName in new[] { "Walls", "Props" })
+            {
+                Transform combined = level.transform.Find(CombinedPrefix + groupName);
+                if (combined == null) continue;   // nunca se combinó: no tocar renderers apagados a mano
+                Object.DestroyImmediate(combined.gameObject);
+
+                Transform group = level.transform.Find(groupName);
+                if (group == null) continue;
+                foreach (MeshRenderer r in group.GetComponentsInChildren<MeshRenderer>(true))
+                    if (!r.enabled) { Undo.RecordObject(r, "TP uncombine"); r.enabled = true; }
+            }
+            if (AssetDatabase.IsValidFolder(CombinedFolder)) AssetDatabase.DeleteAsset(CombinedFolder);
+        }
+
+        /// <summary>Los flags de los .asset de ProjectSettings a veces se serializan como bool y a veces como int.</summary>
+        private static void SetFlag(SerializedProperty prop, bool value)
+        {
+            if (prop == null) return;
+            if (prop.propertyType == SerializedPropertyType.Boolean) prop.boolValue = value;
+            else prop.intValue = value ? 1 : 0;
+        }
+
+        private static string SafeName(string name)
+        {
+            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+            return name;
+        }
+
+        // ---------------------- Depth prepass y dynamic batching ----------------------
+
+        /// <summary>
+        /// En forward, la sombra en tiempo real de la luz direccional usa "screen-space shadows": la cámara
+        /// dibuja toda la escena otra vez en una depth texture. Las soft particles también la piden.
+        /// Apagando ambas, los shaders leen el shadow map directo y esa pasada extra desaparece.
+        /// </summary>
+        private static void SetDepthPrepassFeatures(bool enabled)
+        {
+            GraphicsSettings.SetShaderMode(BuiltinShaderType.ScreenSpaceShadows,
+                enabled ? BuiltinShaderMode.UseBuiltin : BuiltinShaderMode.Disabled);
+
+            var settings = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset")[0]);
+            SerializedProperty levels = settings.FindProperty("m_QualitySettings");
+            for (int i = 0; i < levels.arraySize; i++)
+            {
+                SerializedProperty level = levels.GetArrayElementAtIndex(i);
+                string name = level.FindPropertyRelative("name").stringValue;
+                // Valores originales del proyecto: soft particles solo en Very High y Ultra.
+                bool original = name == "Very High" || name == "Ultra";
+                SetFlag(level.FindPropertyRelative("softParticles"), enabled && original);
+            }
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssets();
+        }
+
+        /// <summary>Prende/apaga Dynamic Batching para Standalone (Player Settings > Other Settings).</summary>
+        private static void SetDynamicBatching(bool enabled)
+        {
+            var settings = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/ProjectSettings.asset")[0]);
+            SerializedProperty targets = settings.FindProperty("m_BuildTargetBatching");
+            if (targets == null) return;
+            for (int i = 0; i < targets.arraySize; i++)
+            {
+                SerializedProperty t = targets.GetArrayElementAtIndex(i);
+                if (t.FindPropertyRelative("m_BuildTarget").stringValue != "Standalone") continue;
+                SetFlag(t.FindPropertyRelative("m_DynamicBatching"), enabled);
+            }
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssets();
         }
 
         private static HashSet<Material> CollectSceneMaterials()

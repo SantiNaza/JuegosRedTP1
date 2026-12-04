@@ -70,12 +70,14 @@ namespace TP.Gameplay
             stagingRoot.SetParent(root, false);
         }
 
-        /// <summary>Crea el pool del tipo (y de su división) antes de la primera wave para evitar picos.</summary>
-        public void Prewarm(EnemyTypeConfig type)
+        /// <summary>
+        /// Deja el pool del tipo con al menos <paramref name="count"/> zombies creados antes de la primera wave
+        /// (WaveSystem calcula cuántos pueden llegar a estar vivos a la vez). Así no hay Instantiate en partida.
+        /// </summary>
+        public void Prewarm(EnemyTypeConfig type, int count)
         {
-            if (type == null) return;
-            GetPool(type);
-            if (type.splitInto != null && type.splitInto != type) GetPool(type.splitInto);
+            if (type == null || type.prefab == null) return;
+            GetPool(type).EnsureCapacity(Mathf.Max(count, performance.enemyPrewarmPerType));
         }
 
         public bool Spawn(EnemyTypeConfig type, Vector3 position, float healthMultiplier, float speedMultiplier)

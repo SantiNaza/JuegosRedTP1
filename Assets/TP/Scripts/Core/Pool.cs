@@ -61,6 +61,21 @@ namespace TP.Core
             else onDestroy?.Invoke(item);
         }
 
+        /// <summary>
+        /// Crea de antemano los elementos que falten para llegar a <paramref name="total"/> (activos + guardados).
+        /// Se llama antes de empezar a jugar, así durante la partida no hay Instantiate.
+        /// </summary>
+        public void EnsureCapacity(int total)
+        {
+            if (!poolingEnabled) return;
+            while (available.Count + ActiveCount < total)
+            {
+                T item = CreateItem();
+                onRelease?.Invoke(item);
+                available.Push(item);
+            }
+        }
+
         /// <summary>Destruye los elementos guardados (los activos los libera su sistema dueño).</summary>
         public void Clear()
         {
