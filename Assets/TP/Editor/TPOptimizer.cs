@@ -8,13 +8,26 @@ namespace TP.EditorTools
 {
     /// <summary>
     /// Optimizaciones de rendering aplicables / reversibles para medir el "antes y después" con el Profiler.
+    /// TP/3 aplica todo (incluye hornear lightmaps, light probes y occlusion culling) y TP/3b lo deshace.
     /// Ver el README para el detalle de cada técnica y cómo capturar la evidencia.
     /// </summary>
     public static class TPOptimizer
     {
+        // Pisos y paredes: batching estático, ocluyen y son ocluidos, aportan a la iluminación horneada.
         private const StaticEditorFlags SceneryFlags =
             StaticEditorFlags.BatchingStatic | StaticEditorFlags.OccluderStatic |
-            StaticEditorFlags.OccludeeStatic | StaticEditorFlags.NavigationStatic;
+            StaticEditorFlags.OccludeeStatic | StaticEditorFlags.NavigationStatic |
+            StaticEditorFlags.ContributeGI;
+
+        // Props chicos: no sirven como oclusores (no tapan nada), solo pueden ser ocluidos.
+        private const StaticEditorFlags PropFlags =
+            StaticEditorFlags.BatchingStatic | StaticEditorFlags.OccludeeStatic |
+            StaticEditorFlags.NavigationStatic | StaticEditorFlags.ContributeGI;
+
+        private const string LightingSettingsPath = "Assets/TP/Generated/TP_Lighting.lighting";
+        private const string LightProbesName = "LightProbes";
+        private const float ProbeCellSize = 4f;
+        private static readonly float[] ProbeHeights = { 0.5f, 2.0f };
 
         [MenuItem("TP/3 - Aplicar optimizaciones de escena", priority = 20)]
         public static void ApplySceneOptimizations()
@@ -28,14 +41,15 @@ namespace TP.EditorTools
 
             int statics = 0, shadowsOff = 0, lightsChanged = 0, materials = 0;
 
-            // 1) Static batching + occlusion: pisos, paredes y props no se mueven nunca.
+            // 1) Static batching + occlusion + GI: pisos, paredes y props no se mueven nunca.
             foreach (string group in new[] { "Floors", "Walls", "Props" })
             {
                 Transform t = level.transform.Find(group);
                 if (t == null) continue;
+                StaticEditorFlags flags = group == "Props" ? PropFlags : SceneryFlags;
                 foreach (Transform child in t.GetComponentsInChildren<Transform>(true))
                 {
-                    GameObjectUtility.SetStaticEditorFlags(child.gameObject, SceneryFlags);
+                    GameObjectUtility.SetStaticEditorFlags(child.gameObject, flags);
                     statics++;
                 }
             }
@@ -68,19 +82,37 @@ namespace TP.EditorTools
             // 7) Luces puntuales por vértice. En forward rendering cada luz por píxel que toca un objeto
             //    lo vuelve a dibujar en una pasada extra (ForwardAdd): con 48 luces puntuales eso duplicaba
             //    o triplicaba los draw calls. Por vértice se suman en la pasada base, sin draw calls extra.
+            //    (Las luces del nivel después se hornean; esto sigue aplicando a las luces de los prefabs.)
             int vertexLights = SetPointLightsRenderMode(Object.FindObjectsOfType<Light>(), LightRenderMode.ForceVertex);
             vertexLights += SetPrefabPointLights("Assets/TP/Generated/Prefabs", LightRenderMode.ForceVertex);
 
-            // 8) Calidad: 1 sola luz por píxel (la direccional) y 2 cascadas de sombra en vez de 4
-            //    (con 4, cada objeto que proyecta sombra se dibuja hasta 4 veces en el shadow map).
-            int qualityLevels = SetQualityLimits(maxPixelLights: 1, maxCascades: 2);
+            // 8) Calidad: 1 sola luz por píxel (la direccional), 1 cascada de sombra y modo Shadowmask.
+            //    Con Shadowmask los objetos estáticos ya NO se dibujan en el shadow map en tiempo real
+            //    (su sombra queda horneada): solo proyectan sombra en vivo el jugador, los zombies, etc.
+            int qualityLevels = SetQualityLimits(maxPixelLights: 1, maxCascades: 1, shadowmaskMode: 0);
+
+            // 9) Iluminación horneada (lightmaps + light probes) y occlusion culling horneado.
+            int bakedLights = SetupBakedLighting(level);
+            int receiversByProbes = SetReceiveGI(level, ReceiveGI.LightProbes);
+            int probes = CreateLightProbes(level);
+
+            EditorSceneManager.MarkSceneDirty(level.scene);
+            EditorSceneManager.SaveScene(level.scene);
+            AssetDatabase.SaveAssets();
+
+            Debug.Log("[TP] Horneando iluminación (puede tardar unos minutos)...");
+            bool baked = Lightmapping.Bake();
+            bool occlusion = BakeOcclusion();
 
             EditorSceneManager.MarkSceneDirty(level.scene);
             EditorSceneManager.SaveScene(level.scene);
             AssetDatabase.SaveAssets();
             Debug.Log($"[TP] Optimizaciones aplicadas: {statics} objetos estáticos, {shadowsOff} renderers sin sombra, " +
                       $"{lightsChanged} luces sin sombra, {materials} materiales con GPU instancing, " +
-                      $"{vertexLights} luces puntuales por vértice, {qualityLevels} niveles de calidad ajustados.");
+                      $"{vertexLights} luces puntuales por vértice, {qualityLevels} niveles de calidad ajustados, " +
+                      $"{bakedLights} luces horneadas, {receiversByProbes} renderers iluminados por probes, " +
+                      $"{probes} light probes, lightmaps {(baked ? "OK" : "FALLÓ")}, occlusion {(occlusion ? "OK" : "FALLÓ")}.");
+            if (!baked) Debug.LogError("[TP] El horneado de luces falló o se canceló. Revisá Window > Rendering > Lighting.");
         }
 
         [MenuItem("TP/3b - Quitar optimizaciones de escena (para comparar)", priority = 21)]
@@ -89,11 +121,24 @@ namespace TP.EditorTools
             GameObject level = GameObject.Find("Level");
             if (level == null) return;
 
+            // Primero se borra lo horneado (lightmaps, light probes, occlusion).
+            Lightmapping.Clear();
+            Lightmapping.ClearLightingDataAsset();
+            StaticOcclusionCulling.Clear();
+            Transform probesObj = level.transform.Find(LightProbesName);
+            if (probesObj != null) Object.DestroyImmediate(probesObj.gameObject);
+            DisableBakedGI();
+
             foreach (Transform child in level.GetComponentsInChildren<Transform>(true))
                 GameObjectUtility.SetStaticEditorFlags(child.gameObject, 0);
 
             SetShadowCasting(level.transform.Find("Floors"), ShadowCastingMode.On);
             SetShadowCasting(level.transform.Find("Props"), ShadowCastingMode.On);
+            SetReceiveGI(level, ReceiveGI.Lightmaps);
+
+            // Todas las luces de la escena vuelven a ser 100% en tiempo real.
+            foreach (Light light in Object.FindObjectsOfType<Light>())
+                light.lightmapBakeType = LightmapBakeType.Realtime;
 
             Transform lights = level.transform.Find("Lights");
             if (lights != null)
@@ -106,7 +151,8 @@ namespace TP.EditorTools
 
             EditorSceneManager.MarkSceneDirty(level.scene);
             EditorSceneManager.SaveScene(level.scene);
-            Debug.Log("[TP] Escena vuelta al estado sin optimizar (para medir el 'antes').");
+            AssetDatabase.SaveAssets();
+            Debug.Log("[TP] Escena vuelta al estado sin optimizar (sin lightmaps, sin probes, sin occlusion) para medir el 'antes'.");
         }
 
         [MenuItem("TP/4 - Optimizar texturas y audio importados", priority = 22)]
@@ -193,8 +239,8 @@ namespace TP.EditorTools
             return count;
         }
 
-        /// <summary>Limita luces por píxel y cascadas en todos los niveles de calidad del proyecto.</summary>
-        private static int SetQualityLimits(int maxPixelLights, int maxCascades)
+        /// <summary>Limita luces por píxel, cascadas y modo de shadowmask en todos los niveles de calidad.</summary>
+        private static int SetQualityLimits(int maxPixelLights, int maxCascades, int shadowmaskMode)
         {
             var settings = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset")[0]);
             SerializedProperty levels = settings.FindProperty("m_QualitySettings");
@@ -204,16 +250,20 @@ namespace TP.EditorTools
                 SerializedProperty level = levels.GetArrayElementAtIndex(i);
                 SerializedProperty pixelLights = level.FindPropertyRelative("pixelLightCount");
                 SerializedProperty cascades = level.FindPropertyRelative("shadowCascades");
+                SerializedProperty shadowmask = level.FindPropertyRelative("shadowmaskMode");
                 bool levelChanged = false;
                 if (pixelLights.intValue > maxPixelLights) { pixelLights.intValue = maxPixelLights; levelChanged = true; }
                 if (cascades.intValue > maxCascades) { cascades.intValue = maxCascades; levelChanged = true; }
+                if (shadowmask != null && shadowmask.intValue != shadowmaskMode) { shadowmask.intValue = shadowmaskMode; levelChanged = true; }
                 if (levelChanged) changed++;
             }
             settings.ApplyModifiedPropertiesWithoutUndo();
+            // Aplicar también al nivel activo del editor, que es el que usa el Game view.
+            QualitySettings.shadowmaskMode = (ShadowmaskMode)shadowmaskMode;
             return changed;
         }
 
-        /// <summary>Vuelve luces por píxel y cascadas a los valores por defecto de Unity (para medir el "antes").</summary>
+        /// <summary>Vuelve luces por píxel, cascadas y shadowmask a los valores por defecto de Unity (para medir el "antes").</summary>
         private static void RestoreQualityDefaults()
         {
             var settings = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset")[0]);
@@ -221,20 +271,160 @@ namespace TP.EditorTools
             for (int i = 0; i < levels.arraySize; i++)
             {
                 SerializedProperty level = levels.GetArrayElementAtIndex(i);
-                int pixelLights, cascades;
+                int pixelLights, cascades, shadowmask;
                 switch (level.FindPropertyRelative("name").stringValue)
                 {
-                    case "Medium": pixelLights = 1; cascades = 1; break;
-                    case "High": pixelLights = 2; cascades = 2; break;
-                    case "Very High": pixelLights = 3; cascades = 2; break;
-                    case "Ultra": pixelLights = 4; cascades = 4; break;
-                    default: pixelLights = 0; cascades = 1; break;
+                    case "Medium": pixelLights = 1; cascades = 1; shadowmask = 0; break;
+                    case "High": pixelLights = 2; cascades = 2; shadowmask = 1; break;
+                    case "Very High": pixelLights = 3; cascades = 2; shadowmask = 1; break;
+                    case "Ultra": pixelLights = 4; cascades = 4; shadowmask = 1; break;
+                    default: pixelLights = 0; cascades = 1; shadowmask = 0; break;
                 }
                 level.FindPropertyRelative("pixelLightCount").intValue = pixelLights;
                 level.FindPropertyRelative("shadowCascades").intValue = cascades;
+                SerializedProperty shadowmaskProp = level.FindPropertyRelative("shadowmaskMode");
+                if (shadowmaskProp != null) shadowmaskProp.intValue = shadowmask;
             }
             settings.ApplyModifiedPropertiesWithoutUndo();
+            QualitySettings.shadowmaskMode = QualitySettings.names[QualitySettings.GetQualityLevel()] == "High" ||
+                                             QualitySettings.names[QualitySettings.GetQualityLevel()] == "Very High" ||
+                                             QualitySettings.names[QualitySettings.GetQualityLevel()] == "Ultra"
+                ? ShadowmaskMode.DistanceShadowmask
+                : ShadowmaskMode.Shadowmask;
             AssetDatabase.SaveAssets();
+        }
+
+        // ---------------------------- Iluminación horneada ----------------------------
+
+        /// <summary>
+        /// Crea/carga el Lighting Settings del TP y marca las luces para hornear:
+        /// la direccional queda Mixed (luz directa en vivo para el jugador y zombies + sombras estáticas
+        /// horneadas en el shadowmask) y las 48 puntuales del nivel quedan Baked (cero costo en runtime;
+        /// a los objetos que se mueven les llega su luz por los light probes).
+        /// </summary>
+        private static int SetupBakedLighting(GameObject level)
+        {
+            LightingSettings settings = AssetDatabase.LoadAssetAtPath<LightingSettings>(LightingSettingsPath);
+            if (settings == null)
+            {
+                settings = new LightingSettings { name = "TP_Lighting" };
+                AssetDatabase.CreateAsset(settings, LightingSettingsPath);
+            }
+
+            settings.bakedGI = true;
+            settings.realtimeGI = false;
+            settings.mixedBakeMode = MixedLightingMode.Shadowmask;
+            settings.lightmapper = LightingSettings.Lightmapper.ProgressiveCPU;
+            settings.directionalityMode = LightmapsMode.NonDirectional;
+            settings.lightmapResolution = 8f;      // texels por unidad: suficiente para cámara top-down
+            settings.lightmapMaxSize = 1024;
+            settings.lightmapPadding = 2;
+            settings.ao = true;
+            settings.aoMaxDistance = 1f;
+            settings.directSampleCount = 32;
+            settings.indirectSampleCount = 128;
+            settings.environmentSampleCount = 128;
+            settings.maxBounces = 1;
+            settings.autoGenerate = false;         // se hornea solo desde TP/3, no cada vez que se toca la escena
+            EditorUtility.SetDirty(settings);
+            Lightmapping.lightingSettings = settings;
+
+            int count = 0;
+            foreach (Light light in Object.FindObjectsOfType<Light>())
+            {
+                // Solo luces de la escena del nivel (no las de prefabs instanciados en runtime).
+                bool isLevelLight = light.transform.IsChildOf(level.transform);
+                LightmapBakeType target;
+                if (light.type == LightType.Directional) target = LightmapBakeType.Mixed;
+                else if (isLevelLight) target = LightmapBakeType.Baked;
+                else continue;
+
+                if (light.lightmapBakeType == target) continue;
+                Undo.RecordObject(light, "TP bake light");
+                light.lightmapBakeType = target;
+                count++;
+            }
+            return count;
+        }
+
+        private static void DisableBakedGI()
+        {
+            LightingSettings settings = AssetDatabase.LoadAssetAtPath<LightingSettings>(LightingSettingsPath);
+            if (settings == null) return;
+            settings.bakedGI = false;
+            settings.autoGenerate = false;
+            EditorUtility.SetDirty(settings);
+            Lightmapping.lightingSettings = settings;
+        }
+
+        /// <summary>
+        /// Paredes y props usan meshes (Cube, props low poly) sin UVs de lightmap confiables: en vez de
+        /// lightmap reciben la luz horneada por light probes. Igual aportan GI y proyectan su sombra horneada.
+        /// Los pisos (Plane) sí reciben lightmap.
+        /// </summary>
+        private static int SetReceiveGI(GameObject level, ReceiveGI mode)
+        {
+            int count = 0;
+            foreach (string group in new[] { "Walls", "Props" })
+            {
+                Transform t = level.transform.Find(group);
+                if (t == null) continue;
+                foreach (MeshRenderer r in t.GetComponentsInChildren<MeshRenderer>(true))
+                {
+                    if (r.receiveGI == mode) continue;
+                    Undo.RecordObject(r, "TP receive GI");
+                    r.receiveGI = mode;
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// Grilla de light probes sobre el piso (una celda de 4 m donde haya baldosas, a 2 alturas).
+        /// Así el jugador, los zombies y las paredes reciben la luz de las 48 puntuales horneadas.
+        /// </summary>
+        private static int CreateLightProbes(GameObject level)
+        {
+            Transform old = level.transform.Find(LightProbesName);
+            if (old != null) Object.DestroyImmediate(old.gameObject);
+
+            Transform floors = level.transform.Find("Floors");
+            if (floors == null) return 0;
+
+            var cells = new HashSet<Vector2Int>();
+            var cellFloorY = new Dictionary<Vector2Int, float>();
+            foreach (Renderer r in floors.GetComponentsInChildren<Renderer>(true))
+            {
+                Vector3 c = r.bounds.center;
+                var cell = new Vector2Int(Mathf.FloorToInt(c.x / ProbeCellSize), Mathf.FloorToInt(c.z / ProbeCellSize));
+                if (cells.Add(cell)) cellFloorY[cell] = r.bounds.max.y;
+            }
+
+            var probesGo = new GameObject(LightProbesName);
+            probesGo.transform.SetParent(level.transform, false);
+            var group = probesGo.AddComponent<LightProbeGroup>();
+
+            var positions = new List<Vector3>(cells.Count * ProbeHeights.Length);
+            foreach (Vector2Int cell in cells)
+            {
+                float x = (cell.x + 0.5f) * ProbeCellSize;
+                float z = (cell.y + 0.5f) * ProbeCellSize;
+                foreach (float h in ProbeHeights)
+                    positions.Add(probesGo.transform.InverseTransformPoint(new Vector3(x, cellFloorY[cell] + h, z)));
+            }
+            group.probePositions = positions.ToArray();
+            Undo.RegisterCreatedObjectUndo(probesGo, "TP light probes");
+            return positions.Count;
+        }
+
+        /// <summary>Hornea occlusion culling: la cámara deja de dibujar lo que tapan las paredes.</summary>
+        private static bool BakeOcclusion()
+        {
+            StaticOcclusionCulling.smallestOccluder = 2f;   // las paredes miden 2 x 2.5
+            StaticOcclusionCulling.smallestHole = 0.25f;
+            StaticOcclusionCulling.backfaceThreshold = 100f;
+            return StaticOcclusionCulling.Compute();
         }
 
         private static HashSet<Material> CollectSceneMaterials()
