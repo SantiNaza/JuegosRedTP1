@@ -183,7 +183,7 @@ namespace TP.EditorTools
             int textures = 0, clips = 0;
 
             // Texturas de los modelos (hay normal maps de 8K y difusas de 20-30 MB): tope 2048 + compresión.
-            foreach (string guid in AssetDatabase.FindAssets("t:Texture2D", new[] { "Assets/Assets", "Assets/FST" }))
+            foreach (string guid in AssetDatabase.FindAssets("t:Texture2D", new[] { "Assets/Assets" }))
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
                 if (!(AssetImporter.GetAtPath(path) is TextureImporter importer)) continue;

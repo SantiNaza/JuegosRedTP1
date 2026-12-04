@@ -43,7 +43,7 @@ namespace TP.Bootstrap
 
             if (config == null)
             {
-                Debug.LogError("[Bootstrap] Falta asignar el GameConfig. Usá el menú TP/2 - Generar escena y configs.");
+                Debug.LogError("[Bootstrap] Falta asignar el GameConfig (Assets/TP/Generated/Configs/GameConfig) en el objeto Bootstrap de la escena.");
                 return;
             }
 
@@ -65,7 +65,7 @@ namespace TP.Bootstrap
             ApplyPerformanceSettings(config.performance);
 
             if (config.map.navMesh != null) navMeshInstance = NavMesh.AddNavMeshData(config.map.navMesh);
-            else Debug.LogError("[Bootstrap] El MapData no tiene NavMesh horneado. Regenerá la escena (menú TP).");
+            else Debug.LogError("[Bootstrap] El MapData no tiene NavMesh asignado (Assets/TP/Generated/TP_NavMesh).");
 
             if (mainCamera == null) mainCamera = Camera.main;
             Transform pools = new GameObject("Pools").transform;

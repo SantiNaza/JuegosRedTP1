@@ -39,7 +39,7 @@ namespace TP.Core
 
     public struct HudMessageEvent { public string Text; public Color Color; public float Duration; }
 
-    /// <summary>Nombres de capas físicas. El editor (TP/1 - Configurar proyecto) las crea si no existen.</summary>
+    /// <summary>Nombres de capas físicas (definidas en Project Settings > Tags and Layers).</summary>
     public static class Layers
     {
         public const string EnemyName = "Enemy";
@@ -67,7 +67,7 @@ namespace TP.Core
         {
             int layer = LayerMask.NameToLayer(layerName);
             if (layer >= 0) return layer;
-            Debug.LogWarning($"[Layers] Falta la capa '{layerName}'. Corré el menú TP/1 - Configurar proyecto.");
+            Debug.LogWarning($"[Layers] Falta la capa '{layerName}'. Agregala en Project Settings > Tags and Layers.");
             return 0;
         }
     }
